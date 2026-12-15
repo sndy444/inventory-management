@@ -146,10 +146,68 @@ class RestockOrder(BaseModel):
 # Submitted restocking orders; in-memory like all other data, so they reset on restart
 submitted_orders: List[dict] = []
 
+# Field names are camelCase (dueDate) on purpose: the client's TasksModal sends and reads
+# them that way, and the other models here use snake_case only because their JSON data does.
+class Task(BaseModel):
+    id: str
+    title: str
+    priority: str = "medium"
+    dueDate: str
+    status: str = "pending"
+
+class CreateTaskRequest(BaseModel):
+    title: str
+    priority: str = "medium"
+    dueDate: str
+
+# User-created tasks; in-memory like all other data, so they reset on restart
+tasks: List[dict] = []
+# Monotonic counter instead of len(tasks)+1 so ids are never reused after a delete
+next_task_id = 1
+
 # API endpoints
 @app.get("/")
 def root():
     return {"message": "Factory Inventory Management System API", "version": "1.0.0"}
+
+@app.get("/api/tasks", response_model=List[Task])
+def get_tasks():
+    """Get all user-created tasks, newest first."""
+    return tasks
+
+@app.post("/api/tasks", response_model=Task, status_code=201)
+def create_task(request: CreateTaskRequest):
+    """Create a task."""
+    global next_task_id
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Task title is required")
+    if request.priority not in ("high", "medium", "low"):
+        raise HTTPException(status_code=400, detail="Priority must be high, medium or low")
+    try:
+        datetime.strptime(request.dueDate, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="dueDate must be YYYY-MM-DD")
+
+    task = {
+        "id": f"task-{next_task_id}",
+        "title": title,
+        "priority": request.priority,
+        "dueDate": request.dueDate,
+        "status": "pending",
+    }
+    next_task_id += 1
+    tasks.insert(0, task)
+    return task
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    """Delete a task by id."""
+    for i, task in enumerate(tasks):
+        if task["id"] == task_id:
+            tasks.pop(i)
+            return {"message": f"Task {task_id} deleted"}
+    raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
 
 @app.get("/api/inventory", response_model=List[InventoryItem])
 def get_inventory(
